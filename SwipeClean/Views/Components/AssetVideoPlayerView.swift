@@ -32,18 +32,35 @@ struct AssetVideoPlayerView: View {
     @State private var timeObserverToken: Any?
     @State private var endObserver: NSObjectProtocol?
 
+    /// KVO on the item's load status: a corrupt/unreadable video still hands back
+    /// an `AVPlayerItem`, but its status flips to `.failed`. We watch it so we can
+    /// fall back to the poster instead of showing a permanently black card.
+    @State private var statusObserver: NSKeyValueObservation?
+    /// `true` once the item failed to load — drives the poster fallback.
+    @State private var loadFailed = false
+
+    /// Whether playback is paused *because of* an in-progress swipe. Tracking it
+    /// means we pause/resume only on the deadzone transition (not on every drag
+    /// tick), and only resume what the drag itself paused.
+    @State private var pausedByDrag = false
+    /// Guards `setUpPlayer()` so a second `AVPlayer` is never built while one is
+    /// being created — two players sharing the same cached item would crash.
+    @State private var isSettingUp = false
+
     /// Drag distance past which the swipe gesture counts as "started".
     private let pauseDeadzone: CGFloat = 4
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            if let player {
+            if let player, !loadFailed {
                 VideoPlayerLayerView(player: player)
             } else {
+                // Poster frame: shown while loading, and as the fallback for a
+                // video that failed to load (still swipeable).
                 AssetImageView(asset: asset)
             }
 
-            if duration > 0 {
+            if duration > 0, !loadFailed {
                 scrubBar
             }
         }
@@ -57,6 +74,7 @@ struct AssetVideoPlayerView: View {
             // which previously let the same cached `AVPlayerItem` end up
             // attached to two `AVPlayer`s at once and crash.
             tearDown()
+            loadFailed = false
             guard isActive else { return }
             await setUpPlayer()
         }
@@ -64,18 +82,24 @@ struct AssetVideoPlayerView: View {
         .onChange(of: isActive) { _, active in
             guard !isScrubbing else { return }
             guard active else { player?.pause(); return }
+            pausedByDrag = false
             if player != nil {
                 player?.play()
-            } else {
+            } else if !isSettingUp, !loadFailed {
                 Task { await setUpPlayer() }
             }
         }
         .onChange(of: dragTranslation) { _, value in
-            guard isActive, !isScrubbing else { return }
-            if abs(value) > pauseDeadzone {
-                player?.pause()
-            } else {
-                player?.play()
+            guard isActive, !isScrubbing, let player else { return }
+            let dragging = abs(value) > pauseDeadzone
+            // Act only on the transition: pause once when the drag starts,
+            // resume once if it is cancelled back inside the deadzone.
+            if dragging, !pausedByDrag {
+                pausedByDrag = true
+                player.pause()
+            } else if !dragging, pausedByDrag {
+                pausedByDrag = false
+                player.play()
             }
         }
         .onChange(of: isMuted) { _, muted in
@@ -99,7 +123,11 @@ struct AssetVideoPlayerView: View {
     // MARK: - Scrub bar
 
     private var scrubFraction: Double {
-        duration > 0 ? min(max(currentTime / duration, 0), 1) : 0
+        guard duration > 0 else { return 0 }
+        let fraction = currentTime / duration
+        // `currentTime` can briefly be NaN/±inf on a stalled or odd asset;
+        // feeding that into a frame width crashes CoreGraphics, so clamp it.
+        return fraction.isFinite ? min(max(fraction, 0), 1) : 0
     }
 
     /// Hit area is taller than the visible track so scrubbing stays easy to
@@ -123,10 +151,12 @@ struct AssetVideoPlayerView: View {
                     .onChanged { value in
                         isScrubbing = true
                         player?.pause()
+                        guard barProxy.size.width > 0 else { return }
                         let fraction = min(max(value.location.x / barProxy.size.width, 0), 1)
                         currentTime = fraction * duration
                     }
                     .onEnded { value in
+                        guard barProxy.size.width > 0 else { isScrubbing = false; return }
                         let fraction = min(max(value.location.x / barProxy.size.width, 0), 1)
                         seek(to: fraction * duration)
                     }
@@ -138,7 +168,7 @@ struct AssetVideoPlayerView: View {
     }
 
     private func seek(to time: Double) {
-        guard let player else { isScrubbing = false; return }
+        guard let player, time.isFinite else { isScrubbing = false; return }
         let target = CMTime(seconds: time, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             Task { @MainActor in
@@ -151,20 +181,43 @@ struct AssetVideoPlayerView: View {
     // MARK: - Lifecycle
 
     private func setUpPlayer() async {
-        guard let item = await PhotoLibraryService.shared.playerItem(for: asset) else { return }
+        // Never build a second player on top of an existing one (or while one is
+        // mid-setup): the cached `AVPlayerItem` can belong to only one player.
+        guard !isSettingUp, player == nil else { return }
+        isSettingUp = true
+        defer { isSettingUp = false }
+
+        guard let item = await PhotoLibraryService.shared.playerItem(for: asset) else {
+            loadFailed = true
+            return
+        }
+
+        // The card may have been swiped away (or torn down) while we awaited the
+        // item on a slow/iCloud video. Bail rather than attach a player to a card
+        // that is gone — that would leak the player and its periodic observer.
+        guard !Task.isCancelled, isActive, player == nil else { return }
 
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.actionAtItemEnd = .none
         newPlayer.isMuted = isMuted
-        duration = asset.duration
+        duration = asset.duration.isFinite ? asset.duration : 0
         player = newPlayer
+
+        statusObserver = item.observe(\.status, options: [.new]) { item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor in
+                loadFailed = true
+                tearDown()
+            }
+        }
 
         timeObserverToken = newPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
         ) { time in
             guard !isScrubbing else { return }
-            currentTime = time.seconds
+            let seconds = time.seconds
+            if seconds.isFinite { currentTime = seconds }
         }
 
         endObserver = NotificationCenter.default.addObserver(
@@ -183,6 +236,7 @@ struct AssetVideoPlayerView: View {
     }
 
     private func tearDown() {
+        statusObserver?.invalidate()
         if let timeObserverToken {
             player?.removeTimeObserver(timeObserverToken)
         }
@@ -191,7 +245,9 @@ struct AssetVideoPlayerView: View {
         }
         player?.pause()
         player = nil
+        statusObserver = nil
         timeObserverToken = nil
         endObserver = nil
+        pausedByDrag = false
     }
 }

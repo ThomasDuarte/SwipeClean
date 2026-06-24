@@ -32,11 +32,23 @@ final class ModeSelectorViewModel {
     private(set) var assets: [MediaAsset] = []
     private(set) var photoCount = 0
     private(set) var videoCount = 0
+    /// Real device disk capacity, refreshed on every appearance of the
+    /// launch screen (see `ModeSelectorView`) — not just on first load — so
+    /// it reflects space a session's `commitDeletions()` just freed.
+    private(set) var deviceStorage: DeviceStorageInfo?
 
     private let library: PhotoLibraryService
+    private let storageService: DeviceStorageService
 
-    init(library: PhotoLibraryService = .shared) {
+    init(library: PhotoLibraryService = .shared, storageService: DeviceStorageService = .shared) {
         self.library = library
+        self.storageService = storageService
+    }
+
+    /// Re-reads free/total disk space. Cheap filesystem call — safe to run
+    /// straight on the main actor, no `Task.detached` needed.
+    func refreshDeviceStorage() {
+        deviceStorage = storageService.currentStorage()
     }
 
     /// Total number of assets available for triage.

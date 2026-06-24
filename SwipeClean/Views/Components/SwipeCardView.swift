@@ -36,12 +36,12 @@ struct SwipeCardView: View {
             metadataOverlay
             decisionBadges
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Layout.Radius.xl, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: Layout.Radius.xl, style: .continuous)
                 .strokeBorder(.white.opacity(0.08), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
+        .elevation(.card)
     }
 
     // MARK: - Pieces
@@ -78,6 +78,7 @@ struct SwipeCardView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
 
             Spacer()
 
@@ -99,13 +100,13 @@ struct SwipeCardView: View {
 
     private var decisionBadges: some View {
         ZStack {
-            badge(text: "GARDER", color: .green, systemImage: "heart.fill")
+            badge(text: "GARDER", color: .keepAction, systemImage: "heart.fill")
                 .opacity(badgeOpacity(forKeep: true))
                 .rotationEffect(.degrees(-12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(28)
 
-            badge(text: "SUPPRIMER", color: .red, systemImage: "trash.fill")
+            badge(text: "SUPPRIMER", color: .deleteAction, systemImage: "trash.fill")
                 .opacity(badgeOpacity(forKeep: false))
                 .rotationEffect(.degrees(12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -114,16 +115,19 @@ struct SwipeCardView: View {
         .allowsHitTesting(false)
     }
 
+    /// Outline-first treatment (colored border + colored text over a dark
+    /// translucent backing) rather than a solid colored fill — keeps the
+    /// "Tinder" rotated-badge energy while reading on any image, light or dark.
     private func badge(text: String, color: Color, systemImage: String) -> some View {
         Label(text, systemImage: systemImage)
             .font(.title2.weight(.heavy))
-            .foregroundStyle(.white)
+            .foregroundStyle(color)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(color.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: Layout.Radius.md, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(.white, lineWidth: 3)
+                RoundedRectangle(cornerRadius: Layout.Radius.md, style: .continuous)
+                    .strokeBorder(color, lineWidth: 3)
             )
     }
 

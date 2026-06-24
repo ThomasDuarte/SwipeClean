@@ -8,20 +8,12 @@
 
 import SwiftUI
 
-/// Hosts one swipe session. Owns only transient gesture state; all durable state
-/// lives in the `SwipeSessionViewModel`.
+/// Hosts one swipe session. Owns the durable session state (via the view model)
+/// and routes between its phases; the interactive deck lives in `SwipeDeck`.
 struct SwipeSessionView: View {
 
     @State var viewModel: SwipeSessionViewModel
     @Environment(\.dismiss) private var dismiss
-
-    /// Live drag offset of the top card.
-    @State private var dragOffset: CGSize = .zero
-    /// Locks input while a card animates off-screen.
-    @State private var isAnimatingOut = false
-
-    /// Drag distance that commits a decision.
-    private let decisionThreshold: CGFloat = 110
 
     var body: some View {
         Group {
@@ -31,6 +23,7 @@ struct SwipeSessionView: View {
             case .finished:  SessionSummaryView(viewModel: viewModel) { dismiss() }
             }
         }
+        .background(Color.surface.ignoresSafeArea())
         .navigationTitle(viewModel.mode.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await viewModel.prepare() }
@@ -41,8 +34,7 @@ struct SwipeSessionView: View {
 
     private var preparingView: some View {
         VStack(spacing: 16) {
-            ProgressView(value: viewModel.preparingProgress)
-                .progressViewStyle(.linear)
+            CapsuleProgressBar(value: viewModel.preparingProgress)
                 .frame(maxWidth: 220)
             Text(viewModel.mode.requiresFileSize
                  ? "Calcul des tailles… \(Int(viewModel.preparingProgress * 100)) %"
@@ -57,30 +49,88 @@ struct SwipeSessionView: View {
     private var swipingView: some View {
         VStack(spacing: 0) {
             progressHeader
-            cardStack
-            actionButtons
+            // The deck holds the live drag offset, so a swipe re-renders only the
+            // cards — not this header, which would otherwise re-run
+            // `ByteCountFormatter` on every gesture tick.
+            SwipeDeck(viewModel: viewModel)
         }
         .padding(.bottom, 8)
     }
 
     private var progressHeader: some View {
-        VStack(spacing: 8) {
-            ProgressView(value: viewModel.progress)
-                .tint(.accentColor)
+        VStack(spacing: 10) {
+            CapsuleProgressBar(value: viewModel.progress)
             HStack {
-                Text("\(viewModel.reviewedCount) / \(viewModel.totalCount)")
+                (Text("\(viewModel.reviewedCount)").font(.display(15, weight: .semibold))
+                 + Text(" / \(viewModel.totalCount)").font(.subheadline))
+                    .foregroundStyle(.secondary)
                 Spacer()
                 if !viewModel.pendingDeletion.isEmpty {
-                    Label("\(viewModel.pendingDeletion.count) · \(viewModel.formattedFreedSpace)",
-                          systemImage: "trash")
-                        .foregroundStyle(.red)
+                    pendingDeletionPill
                 }
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal)
         .padding(.top, 8)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: viewModel.pendingDeletion.count)
+    }
+
+    private var pendingDeletionPill: some View {
+        Label("\(viewModel.pendingDeletion.count) · \(viewModel.formattedFreedSpace)", systemImage: "trash.fill")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color.deleteAction)
+            .padding(.horizontal, Layout.Spacing.sm)
+            .padding(.vertical, 4)
+            .background(Color.deleteAction.opacity(0.12), in: Capsule())
+            .transition(.scale(scale: 0.7).combined(with: .opacity))
+    }
+}
+
+/// Slim capsule progress bar shared by the preparing and swiping phases, so
+/// the visual language stays consistent from the first loading state to the
+/// swipe header.
+private struct CapsuleProgressBar: View {
+    let value: Double
+    var height: CGFloat = 6
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.surfaceElevated)
+                Capsule()
+                    .fill(LinearGradient(colors: [.accentColor, .accentColor.opacity(0.55)],
+                                          startPoint: .leading, endPoint: .trailing))
+                    .frame(width: proxy.size.width * min(max(value, 0), 1))
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+/// The interactive card stack plus its action buttons.
+///
+/// Holds the transient gesture state (`dragOffset`, `isAnimatingOut`) itself so
+/// that dragging invalidates only this subtree. Keeping it out of
+/// `SwipeSessionView` stops the progress header from rebuilding on every
+/// gesture tick (the header is plain `@State`-free and only reacts to committed
+/// decisions).
+private struct SwipeDeck: View {
+
+    let viewModel: SwipeSessionViewModel
+
+    /// Live drag offset of the top card.
+    @State private var dragOffset: CGSize = .zero
+    /// Locks input while a card animates off-screen.
+    @State private var isAnimatingOut = false
+
+    /// Drag distance that commits a decision.
+    private let decisionThreshold: CGFloat = 110
+
+    var body: some View {
+        VStack(spacing: 0) {
+            cardStack
+            actionButtons
+        }
     }
 
     private var cardStack: some View {
@@ -106,24 +156,30 @@ struct SwipeSessionView: View {
         .frame(maxHeight: .infinity)
     }
 
+    /// Asymmetric on purpose: "garder" is the prominent, filled action (the
+    /// expected outcome for most cards); "supprimer" is the smaller, outline-
+    /// only action — a more deliberate tap for a destructive choice.
     private var actionButtons: some View {
-        HStack(spacing: 40) {
-            circleButton(systemImage: "trash.fill", tint: .red) { performSwipe(keep: false) }
-            circleButton(systemImage: "heart.fill", tint: .green) { performSwipe(keep: true) }
+        HStack(spacing: 44) {
+            Button { performSwipe(keep: false) } label: {
+                Image(systemName: "trash.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Color.deleteAction)
+                    .frame(width: 56, height: 56)
+                    .background(Color.surfaceElevated, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.deleteAction.opacity(0.35), lineWidth: 1.5))
+            }
+            Button { performSwipe(keep: true) } label: {
+                Image(systemName: "heart.fill")
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 76, height: 76)
+                    .background(Color.keepAction.gradient, in: Circle())
+                    .elevation(.subtle)
+            }
         }
         .padding(.top, 8)
         .disabled(isAnimatingOut || viewModel.currentAsset == nil)
-    }
-
-    private func circleButton(systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.title.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 68, height: 68)
-                .background(.thinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(tint.opacity(0.3), lineWidth: 1.5))
-        }
     }
 
     // MARK: - Gesture

@@ -20,7 +20,11 @@ struct PermissionView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label(title, systemImage: icon)
+            Label {
+                Text(title)
+            } icon: {
+                layeredIcon
+            }
         } description: {
             Text(message)
         } actions: {
@@ -28,6 +32,21 @@ struct PermissionView: View {
                 Button("Ouvrir les Réglages") { openSettings() }
                     .buttonStyle(.borderedProminent)
             }
+        }
+    }
+
+    /// Two stacked SF Symbols (a faint one offset behind the main one) instead
+    /// of the single flat system icon — zero extra assets, still 100% system
+    /// symbols, just a bit more "designed" than the default.
+    private var layeredIcon: some View {
+        ZStack {
+            Image(systemName: secondaryIcon)
+                .font(.system(size: 40))
+                .foregroundStyle(Color.accentColor.opacity(0.35))
+                .offset(x: 10, y: 10)
+            Image(systemName: icon)
+                .font(.system(size: 48))
+                .foregroundStyle(Color.accentColor)
         }
     }
 
@@ -42,6 +61,13 @@ struct PermissionView: View {
         switch style {
         case .denied: return "lock.fill"
         case .empty:  return "photo.on.rectangle.angled"
+        }
+    }
+
+    private var secondaryIcon: String {
+        switch style {
+        case .denied: return "photo.stack"
+        case .empty:  return "sparkles"
         }
     }
 

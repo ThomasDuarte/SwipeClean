@@ -285,5 +285,168 @@ xcrun simctl launch booted com.swipeclean.app
 | Logique d'une session (garder/supprimer) | `ViewModels/SwipeSessionViewModel.swift` |
 | Ajouter/modifier des tests | `SwipeCleanTests/AssetSortingServiceTests.swift` |
 
+---
+
+## 9. Tester toutes les fonctionnalités (checklist manuelle)
+
+> Le mieux : un **vrai iPhone** avec des photos **et** des vidéos. Sur simulateur,
+> ajoute d'abord des médias (voir 9.0), puis déroule la checklist.
+
+### 9.0 Préparer un simulateur avec photos + vidéos
+
+```bash
+# Démarre un simulateur
+xcrun simctl boot "iPhone 17 Pro"
+
+# Ajoute des photos ET au moins une vidéo (Photos accepte .jpg/.png/.mov/.mp4)
+xcrun simctl addmedia booted ~/Images/*.jpg ~/Films/clip.mov
+```
+
+> 💡 Pas de vidéo sous la main ? Enregistre 3 s d'écran (⌘ + une capture vidéo),
+> ou exporte un court `.mov` depuis Photos sur Mac, puis `addmedia`.
+
+### 9.1 Checklist
+
+| Fonctionnalité | Comment tester | Résultat attendu |
+| -------------- | -------------- | ---------------- |
+| **Permission accordée** | 1er lancement → « Autoriser l'accès complet » | Écran d'accueil avec le compte photos / vidéos |
+| **Permission refusée** | 1er lancement → refuser (ou Réglages → SwipeClean → Aucun) | Écran « Accès aux photos refusé » + bouton **Ouvrir les Réglages** |
+| **Photothèque vide** | Simulateur neuf sans média, accès accordé | Écran « Aucun média » |
+| **Accès limité** | Réglages → SwipeClean → Photos → **Photos sélectionnées** | L'app ne trie que la sélection, sans crash |
+| **6 modes de tri** | Tape chaque mode | Récent/Ancien/Aléatoire/Photos/Vidéos/Taille → file ordonnée cohérente |
+| **Mode Taille** | Tape **Taille décroissante** | Étape « Calcul des tailles… X % » fluide, puis cartes des plus lourdes aux plus légères |
+| **Swipe geste** | Glisse une carte droite / gauche | Badge **GARDER** (vert) / **SUPPRIMER** (rouge) qui s'intensifie, la carte part |
+| **Swipe annulé** | Glisse un peu puis relâche avant le seuil | La carte revient au centre (ressort) |
+| **Boutons** | Tape ❤️ / 🗑️ en bas | Même effet que le swipe |
+| **Progression** | Pendant le tri | Compteur `n / total` + barre + (si suppressions) « k · espace » en rouge |
+| **Vidéo autoplay** | Arrive sur une carte vidéo | Lecture auto, en boucle, son actif par défaut |
+| **Mute** | Tape 🔊/🔇 (haut-droit) | Coupe/réactive le son ; le choix tient sur la vidéo suivante et au prochain lancement |
+| **Scrub** | Glisse **sur la fine barre** en bas | Pause pendant le glissé, reprise au point relâché (pas de swipe déclenché) |
+| **Pause sur swipe** | Commence à swiper une carte vidéo | La vidéo se met en pause ; annule le swipe → elle reprend |
+| **Carte suivante** | Regarde la carte derrière | Reste sur l'image fixe (aucun son/lecture en double) |
+| **Récap fin de session** | Trie jusqu'au bout | Écran récap : Gardés / À supprimer |
+| **Suppression groupée** | Récap → « Supprimer N éléments » | **Une seule** pop-up système, puis « Nettoyage terminé ! » |
+| **Tout garder** | Récap → « Tout garder » | Retour à l'accueil, rien de supprimé |
+| **Annuler la pop-up** | Récap → Supprimer → **Annuler** dans la pop-up iOS | Message « La suppression a été annulée ou a échoué. », rien de supprimé |
+
+---
+
+## 10. Reproduire / valider les cas limites
+
+Ces scénarios couvrent les bugs durcis pour la stabilité. Pour chacun : **résultat
+attendu = aucun crash**.
+
+### Swipe pendant la lecture vidéo
+1. Arrive sur une carte vidéo (lecture en cours).
+2. Commence à glisser lentement vers la gauche **sans** atteindre le seuil.
+   → La vidéo se met en pause dès que tu dépasses ~4 pt.
+3. Relâche → le swipe s'annule → **la vidéo reprend** exactement.
+4. Recommence mais dépasse le seuil → la carte part, la **suivante** démarre.
+
+### Suppression rapide multiple
+- Tape 🗑️ (ou swipe gauche) **très vite**, plusieurs fois d'affilée.
+  → Les cartes partent **une par une** (l'entrée est verrouillée pendant l'animation,
+  `isAnimatingOut`), le compteur s'incrémente sans doublon, aucune carte sautée.
+- Va jusqu'au récap → **un seul** lot de suppression à la fin.
+
+### Asset non chargé / miniature indisponible
+- Sur un **vrai iPhone**, prends une photo **iCloud** non téléchargée, active le
+  **mode Avion**, lance un tri.
+  → Si le chargement échoue, la carte affiche **« Aperçu indisponible »** (au lieu
+  d'un spinner infini) et reste swipable.
+- Astuce réseau : **Réglages → Développeur → Network Link Conditioner** (profil
+  « 100% Loss ») simule l'échec sans couper tout le réseau.
+
+### Vidéo corrompue ou illisible
+- Difficile à forcer proprement (Photos valide à l'import). Le plus réaliste :
+  vidéo **iCloud non téléchargée** + réseau coupé (mode Avion / 100% Loss).
+  → Le player reçoit un item dont le `status` passe à `.failed` ; l'app **retombe
+  sur le poster** (image fixe) au lieu d'une carte noire, et la décision
+  garder/supprimer reste possible.
+- Vérifie dans la console Xcode qu'il **n'y a pas** d'exception
+  `AVFoundationErrorDomain` non gérée qui ferait planter l'app.
+
+### Valeurs temporelles aberrantes (NaN)
+- Concerne surtout les vidéos très courtes / instables. Vérifie qu'aucun message
+  `Error: this application... invalid numeric value (NaN, or not-a-number) to
+  CoreGraphics API` n'apparaît dans la console pendant la lecture/le scrub : les
+  gardes `isFinite` (dans `AssetVideoPlayerView`) doivent l'empêcher.
+
+### Quitter une session en cours
+- Pendant le tri, tape **< Retour**.
+  → Pas de crash ; en revenant, une nouvelle session repart proprement (le cache
+  vidéo et les miniatures sont libérés via `endSession()`).
+
+---
+
+## 11. Clean build Xcode (quand la compilation déraille)
+
+À faire si tu vois des erreurs incohérentes, des fichiers « fantômes », ou après un
+gros changement :
+
+1. **Product → Clean Build Folder** (**⇧⌘K**).
+2. Si ça persiste, supprime les caches dérivés :
+   ```bash
+   rm -rf ~/Library/Developer/Xcode/DerivedData/SwipeClean-*
+   ```
+3. Ferme puis rouvre Xcode, relance **⌘B** (build) ou **⌘R** (run).
+
+En terminal (sans Xcode) :
+
+```bash
+# Nettoyer puis rebuild
+xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean clean
+xcodebuild -project SwipeClean.xcodeproj -scheme SwipeClean \
+  -sdk iphonesimulator \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+```
+
+> ℹ️ Le dossier `SwipeClean/` étant **synchronisé**, un fichier `.swift` ajouté est
+> compilé automatiquement — pas besoin de toucher au `.pbxproj`. Si un nouveau
+> fichier n'est « pas vu », un **⇧⌘K** puis rebuild suffit presque toujours.
+
+---
+
+## 12. Réinitialiser le simulateur iOS
+
+Utile pour repartir d'une photothèque propre, re-tester la **1ʳᵉ** pop-up de
+permission, ou débloquer un simulateur corrompu.
+
+### Effacer contenu & réglages (UI)
+Simulateur → menu **Device → Erase All Content and Settings…** (efface photos,
+réglages, apps, permissions).
+
+### En terminal
+
+```bash
+# Éteindre tous les simulateurs
+xcrun simctl shutdown all
+
+# Effacer UN simulateur (repart à zéro : ni photos, ni permissions, ni app)
+xcrun simctl erase "iPhone 17 Pro"
+
+# …ou TOUS d'un coup
+xcrun simctl erase all
+```
+
+### Réinitialiser **uniquement** la permission photos (sans tout effacer)
+
+```bash
+# Repasse l'accès photos à « non déterminé » → la pop-up réapparaîtra
+xcrun simctl privacy booted reset photos com.swipeclean.app
+
+# (ou accorder directement, selon la version d'iOS du simulateur)
+xcrun simctl privacy booted grant photos com.swipeclean.app
+```
+
+> ⚠️ Sur certaines versions du simulateur, `grant photos` ne suffit pas et la
+> **pop-up système** s'affiche quand même au lancement : choisis alors
+> **« Autoriser l'accès complet »** à la main. C'est attendu.
+
+> 🔁 Après un `erase`, le simulateur n'a **plus de photos** : ré-ajoute des médias
+> avec `xcrun simctl addmedia` (voir 9.0) avant de retester le tri.
+
+---
+
 > 📌 **Après toute modification**, mets à jour `claude.md` **et** ce
 > `DEVELOPER_GUIDE.md` (règle d'auto-maintenance du projet).

@@ -51,6 +51,15 @@ final class SwipeSessionViewModel {
     /// Target size used both for caching and card rendering.
     private let cardImageSize = CGSize(width: 1080, height: 1440)
 
+    /// How many upcoming cards to keep pre-warmed in the thumbnail cache.
+    private let prefetchWindow = 8
+
+    /// Assets currently pre-warmed via `PHCachingImageManager`. Tracked so we can
+    /// *stop* caching the ones that scroll out of the look-ahead window — without
+    /// this, the manager keeps every thumbnail it ever prepared and memory grows
+    /// without bound on a large library.
+    private var cachedWindow: [MediaAsset] = []
+
     init(assets: [MediaAsset], mode: SortMode, library: PhotoLibraryService = .shared) {
         self.rawAssets = assets
         self.mode = mode
@@ -111,8 +120,8 @@ final class SwipeSessionViewModel {
         queue = ordered
         currentIndex = 0
 
-        // Pre-warm the first cards.
-        library.startCaching(Array(ordered.prefix(8)), targetSize: cardImageSize)
+        // Pre-warm the first cards (and the very next video, if any).
+        updateThumbnailCache()
         if ordered.count > 1, ordered[1].isVideo {
             library.prefetchPlayerItem(for: ordered[1])
         }
@@ -156,8 +165,7 @@ final class SwipeSessionViewModel {
     }
 
     private func prefetchUpcoming() {
-        let window = queue[currentIndex..<min(currentIndex + 6, queue.count)]
-        library.startCaching(Array(window), targetSize: cardImageSize)
+        updateThumbnailCache()
 
         // Player items are heavier than thumbnails, so only the very next
         // video is prefetched — enough to remove buffering when it becomes
@@ -165,6 +173,24 @@ final class SwipeSessionViewModel {
         if let nextAsset, nextAsset.isVideo {
             library.prefetchPlayerItem(for: nextAsset)
         }
+    }
+
+    /// Slides the thumbnail pre-warm window forward: starts caching the cards now
+    /// in range and stops caching those that just fell behind. Diffing against the
+    /// previous window keeps memory flat regardless of how big the library is.
+    private func updateThumbnailCache() {
+        let upper = min(currentIndex + prefetchWindow, queue.count)
+        let newWindow = currentIndex < upper ? Array(queue[currentIndex..<upper]) : []
+
+        let newIDs = Set(newWindow.map(\.id))
+        let oldIDs = Set(cachedWindow.map(\.id))
+
+        let toStop = cachedWindow.filter { !newIDs.contains($0.id) }
+        let toStart = newWindow.filter { !oldIDs.contains($0.id) }
+
+        library.stopCaching(toStop, targetSize: cardImageSize)
+        library.startCaching(toStart, targetSize: cardImageSize)
+        cachedWindow = newWindow
     }
 
     // MARK: - Commit
@@ -185,8 +211,10 @@ final class SwipeSessionViewModel {
         }
     }
 
-    /// Releases the thumbnail cache when leaving the session.
+    /// Releases cached thumbnails and player items when leaving the session.
     func endSession() {
         library.stopCachingAll()
+        library.clearPlayerItemCache()
+        cachedWindow = []
     }
 }

@@ -28,7 +28,13 @@ final class PhotoLibraryService {
     /// of restarting the request and showing a buffering delay.
     private let playerItemCache = NSCache<NSString, AVPlayerItem>()
 
-    private init() {}
+    private init() {
+        // `AVPlayerItem`s are far heavier than thumbnails (they hold decode
+        // buffers). Only the current and next video are ever prefetched, so a
+        // small bound is plenty; NSCache also evicts under memory pressure, but
+        // an explicit cap keeps a long session of many videos deterministic.
+        playerItemCache.countLimit = 3
+    }
 
     // MARK: - Authorization
 
@@ -93,11 +99,17 @@ final class PhotoLibraryService {
         let total = result.count
         guard total > 0 else { return result }
 
+        // Report progress at most ~100 times (every ~1 %) rather than once per
+        // asset: on a 10k+ library a callback per item floods the main actor
+        // with thousands of UI-update tasks and makes the prep step stutter.
+        let step = max(1, total / 100)
         for index in result.indices {
             if result[index].fileSize == nil {
                 result[index].fileSize = fileSize(for: result[index])
             }
-            progress?(Double(index + 1) / Double(total))
+            if index % step == 0 || index == total - 1 {
+                progress?(Double(index + 1) / Double(total))
+            }
         }
         return result
     }
@@ -136,9 +148,29 @@ final class PhotoLibraryService {
         )
     }
 
+    /// Stops pre-warming the given assets once they fall behind the look-ahead
+    /// window. Must pass the *same* `targetSize` as the matching `startCaching`,
+    /// otherwise the manager keeps the cached copy. Without this, a long scroll
+    /// makes `PHCachingImageManager` retain every thumbnail it ever prepared.
+    func stopCaching(_ assets: [MediaAsset], targetSize: CGSize) {
+        guard !assets.isEmpty else { return }
+        imageManager.stopCachingImages(
+            for: assets.map(\.phAsset),
+            targetSize: targetSize,
+            contentMode: .aspectFill,
+            options: nil
+        )
+    }
+
     /// Drops everything from the thumbnail cache (e.g. when a session ends).
     func stopCachingAll() {
         imageManager.stopCachingImagesForAllAssets()
+    }
+
+    /// Releases all cached `AVPlayerItem`s. Called when a session ends so the
+    /// decode buffers don't outlive the screen that needed them.
+    func clearPlayerItemCache() {
+        playerItemCache.removeAllObjects()
     }
 
     // MARK: - Video playback

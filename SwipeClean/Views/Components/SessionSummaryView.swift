@@ -20,50 +20,80 @@ struct SessionSummaryView: View {
         VStack(spacing: 28) {
             Spacer(minLength: 0)
 
-            Image(systemName: viewModel.didDelete ? "checkmark.circle.fill" : "sparkles")
-                .font(.system(size: 64))
-                .foregroundStyle(.tint)
-                .symbolRenderingMode(.hierarchical)
+            celebration
 
             VStack(spacing: 6) {
                 Text(viewModel.didDelete ? "Nettoyage terminé !" : "Session terminée")
-                    .font(.title2.weight(.bold))
+                    .font(.display(22))
                 Text("Vous avez trié \(viewModel.totalCount) éléments.")
                     .foregroundStyle(.secondary)
             }
 
-            statsRow
+            heroStat
+            secondaryStats
 
             Spacer(minLength: 0)
 
             actions
         }
         .padding(24)
+        .background(Color.surface.ignoresSafeArea())
         .navigationBarBackButtonHidden(viewModel.isDeleting)
     }
 
-    private var statsRow: some View {
-        HStack(spacing: 14) {
-            statTile(value: "\(viewModel.keptCount)",
-                     label: "Gardés",
-                     systemImage: "heart.fill",
-                     tint: .green)
-            statTile(value: "\(viewModel.pendingDeletion.count)",
-                     label: "À supprimer",
-                     systemImage: "trash.fill",
-                     tint: .red)
+    /// A checkmark/sparkles icon, with a small particle burst layered behind
+    /// it once deletions are actually committed — proportional to how much
+    /// was cleaned, so a big cleanup feels more rewarding than a tiny one.
+    private var celebration: some View {
+        ZStack {
+            if viewModel.didDelete {
+                ParticleBurst(count: burstParticleCount)
+            }
+            Image(systemName: viewModel.didDelete ? "checkmark.circle.fill" : "sparkles")
+                .font(.system(size: 64))
+                .foregroundStyle(Color.accentColor)
+                .symbolRenderingMode(.hierarchical)
+        }
+        .frame(height: 90)
+    }
+
+    private var burstParticleCount: Int {
+        min(6 + viewModel.pendingDeletion.count / 5, 16)
+    }
+
+    /// The single most rewarding number — the space freed up — gets the
+    /// largest, most prominent treatment instead of sharing equal weight
+    /// with the kept/deleted counts.
+    private var heroStat: some View {
+        VStack(spacing: 4) {
+            Text(viewModel.pendingDeletion.isEmpty ? "—" : viewModel.formattedFreedSpace)
+                .font(.display(40))
+                .foregroundStyle(viewModel.pendingDeletion.isEmpty ? Color.secondary : Color.accentColor)
+            Text(viewModel.didDelete ? "espace libéré" : "espace à libérer")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func statTile(value: String, label: String, systemImage: String, tint: Color) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: systemImage).font(.title2).foregroundStyle(tint)
-            Text(value).font(.title3.weight(.bold)).monospacedDigit()
+    private var secondaryStats: some View {
+        HStack(spacing: Layout.Spacing.md) {
+            statPill(value: viewModel.keptCount, label: "gardés", tint: .keepAction, systemImage: "heart.fill")
+            statPill(value: viewModel.pendingDeletion.count,
+                     label: viewModel.didDelete ? "supprimés" : "à supprimer",
+                     tint: .deleteAction,
+                     systemImage: "trash.fill")
+        }
+    }
+
+    private func statPill(value: Int, label: String, tint: Color, systemImage: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage).font(.caption).foregroundStyle(tint)
+            Text("\(value)").font(.subheadline.weight(.semibold)).monospacedDigit()
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, Layout.Spacing.md)
+        .padding(.vertical, 8)
+        .background(Color.surfaceElevated, in: Capsule())
     }
 
     @ViewBuilder
@@ -77,7 +107,7 @@ struct SessionSummaryView: View {
             doneButton
         } else {
             if let error = viewModel.errorMessage {
-                Text(error).font(.footnote).foregroundStyle(.red)
+                Text(error).font(.footnote).foregroundStyle(Color.deleteAction)
             }
             Button {
                 Task { await viewModel.commitDeletions() }
@@ -91,7 +121,7 @@ struct SessionSummaryView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .tint(Color.deleteAction)
             .controlSize(.large)
             .disabled(viewModel.isDeleting)
 
@@ -105,5 +135,41 @@ struct SessionSummaryView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .frame(maxWidth: .infinity)
+    }
+}
+
+/// A handful of small dots that scatter outward and fade once, on appear.
+/// Pure SwiftUI (no particle/emitter API) so it costs nothing beyond a
+/// one-shot animation of a few circles.
+private struct ParticleBurst: View {
+    let count: Int
+
+    @State private var animate = false
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<count, id: \.self) { index in
+                Circle()
+                    .fill(color(for: index))
+                    .frame(width: 6, height: 6)
+                    .offset(animate ? offset(for: index) : .zero)
+                    .opacity(animate ? 0 : 1)
+            }
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.9)) {
+                animate = true
+            }
+        }
+    }
+
+    private func offset(for index: Int) -> CGSize {
+        let angle = (Double(index) / Double(count)) * 2 * .pi
+        let distance: CGFloat = 70
+        return CGSize(width: cos(angle) * distance, height: sin(angle) * distance)
+    }
+
+    private func color(for index: Int) -> Color {
+        [Color.accentColor, .keepAction, Color("ModeOldest")][index % 3]
     }
 }
