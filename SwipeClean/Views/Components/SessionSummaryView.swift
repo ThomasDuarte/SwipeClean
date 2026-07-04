@@ -38,7 +38,6 @@ struct SessionSummaryView: View {
         }
         .padding(24)
         .background(Color.surface.ignoresSafeArea())
-        .navigationBarBackButtonHidden(viewModel.isDeleting)
     }
 
     /// A checkmark/sparkles icon, with a small particle burst layered behind
@@ -69,9 +68,19 @@ struct SessionSummaryView: View {
             Text(viewModel.pendingDeletion.isEmpty ? "—" : viewModel.formattedFreedSpace)
                 .font(.display(40))
                 .foregroundStyle(viewModel.pendingDeletion.isEmpty ? Color.secondary : Color.accentColor)
-            Text(viewModel.didDelete ? "espace libéré" : "espace à libérer")
+            Text(viewModel.didDelete ? "espace libéré (estimé)" : "espace à libérer")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if viewModel.didDelete {
+                // `deleteAssets` only moves media to "Récemment supprimés" —
+                // iOS doesn't reclaim the disk space until that album is
+                // purged (30 days, or the user empties it), so the figure
+                // above is a size estimate, not a measured-after delta.
+                Text("Libéré réellement une fois « Récemment supprimés » vidé")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
         }
     }
 
@@ -125,8 +134,13 @@ struct SessionSummaryView: View {
             .controlSize(.large)
             .disabled(viewModel.isDeleting)
 
-            Button("Tout garder", role: .cancel, action: onDone)
-                .disabled(viewModel.isDeleting)
+            Button("Tout garder", role: .cancel) {
+                // Declining the batch must also forget the persisted record,
+                // otherwise the launch screen would re-offer it on next start.
+                viewModel.discardPendingDeletions()
+                onDone()
+            }
+            .disabled(viewModel.isDeleting)
         }
     }
 

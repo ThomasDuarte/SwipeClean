@@ -35,6 +35,15 @@ final class SwipeSessionViewModel {
     /// Number of assets explicitly kept.
     private(set) var keptCount = 0
 
+    /// One entry per decision taken so far (`true` = deleted, `false` = kept),
+    /// in swipe order. Lets `undo()` revert the most recent one without
+    /// guessing from `pendingDeletion` alone.
+    private var decisionHistory: [Bool] = []
+
+    /// Whether there is a decision to revert. Surfaced so the undo button can
+    /// disable/dim itself at the start of a session.
+    var canUndo: Bool { !decisionHistory.isEmpty }
+
     /// Progress (`0...1`) of the optional file-size preparation step.
     private(set) var preparingProgress: Double = 0
 
@@ -48,6 +57,10 @@ final class SwipeSessionViewModel {
     private let sorting = AssetSortingService()
     private let library: PhotoLibraryService
 
+    /// Mirrors `pendingDeletion` to disk so a force-quit before the batch
+    /// commit can be recovered from the launch screen (see `PendingDeletionStore`).
+    private let pendingStore: PendingDeletionStore
+
     /// Target size used both for caching and card rendering.
     private let cardImageSize = CGSize(width: 1080, height: 1440)
 
@@ -60,10 +73,14 @@ final class SwipeSessionViewModel {
     /// without bound on a large library.
     private var cachedWindow: [MediaAsset] = []
 
-    init(assets: [MediaAsset], mode: SortMode, library: PhotoLibraryService = .shared) {
+    init(assets: [MediaAsset],
+         mode: SortMode,
+         library: PhotoLibraryService = .shared,
+         pendingStore: PendingDeletionStore = PendingDeletionStore()) {
         self.rawAssets = assets
         self.mode = mode
         self.library = library
+        self.pendingStore = pendingStore
     }
 
     // MARK: - Derived state
@@ -123,7 +140,7 @@ final class SwipeSessionViewModel {
         // Pre-warm the first cards (and the very next video, if any).
         updateThumbnailCache()
         if ordered.count > 1, ordered[1].isVideo {
-            library.prefetchPlayerItem(for: ordered[1])
+            library.prefetchVideoAsset(for: ordered[1])
         }
 
         phase = ordered.isEmpty ? .finished : .swiping
@@ -152,9 +169,11 @@ final class SwipeSessionViewModel {
                 queue[currentIndex] = asset
             }
             pendingDeletion.append(asset)
+            persistPendingDeletions()
         } else {
             keptCount += 1
         }
+        decisionHistory.append(markDelete)
 
         currentIndex += 1
         prefetchUpcoming()
@@ -164,14 +183,55 @@ final class SwipeSessionViewModel {
         }
     }
 
+    /// Outcome of an `undo()` call, so the view can animate the card back in
+    /// from the side it left (left for a reverted delete, right for a kept).
+    enum UndoResult: Equatable {
+        case none
+        case restoredKept
+        case restoredDeleted
+    }
+
+    /// Reverts the most recent keep/delete decision and moves back to that
+    /// card. Only ever undoes one step — there is no multi-level history.
+    @discardableResult
+    func undo() -> UndoResult {
+        guard let wasDelete = decisionHistory.popLast() else { return .none }
+
+        currentIndex -= 1
+        if wasDelete {
+            pendingDeletion.removeLast()
+            persistPendingDeletions()
+        } else {
+            keptCount -= 1
+        }
+
+        prefetchUpcoming()
+        return wasDelete ? .restoredDeleted : .restoredKept
+    }
+
+    /// Snapshots the current pending-deletion set to disk after every change, so
+    /// a force-quit mid-session leaves a recoverable record (one tiny write per
+    /// delete/undo, not per gesture tick).
+    private func persistPendingDeletions() {
+        pendingStore.identifiers = pendingDeletion.map(\.id)
+    }
+
+    /// Drops the persisted pending deletions when the user explicitly leaves a
+    /// session *without* deleting (e.g. "Quitter sans supprimer" / "Tout
+    /// garder"). They declined the batch, so the launch screen must not nag them
+    /// to finish it later. In-memory state is irrelevant — the session is ending.
+    func discardPendingDeletions() {
+        pendingStore.clear()
+    }
+
     private func prefetchUpcoming() {
         updateThumbnailCache()
 
-        // Player items are heavier than thumbnails, so only the very next
+        // Video assets are heavier than thumbnails, so only the very next
         // video is prefetched — enough to remove buffering when it becomes
         // the top card, without buffering several videos at once.
         if let nextAsset, nextAsset.isVideo {
-            library.prefetchPlayerItem(for: nextAsset)
+            library.prefetchVideoAsset(for: nextAsset)
         }
     }
 
@@ -205,8 +265,11 @@ final class SwipeSessionViewModel {
         do {
             try await library.deleteAssets(pendingDeletion)
             didDelete = true
+            // Committed for real — nothing left to recover on next launch.
+            pendingStore.clear()
         } catch {
-            // User cancelled the system sheet, or the change failed.
+            // User cancelled the system sheet, or the change failed. Keep the
+            // persisted record so the deletions can still be recovered later.
             errorMessage = "La suppression a été annulée ou a échoué."
         }
     }
@@ -214,7 +277,7 @@ final class SwipeSessionViewModel {
     /// Releases cached thumbnails and player items when leaving the session.
     func endSession() {
         library.stopCachingAll()
-        library.clearPlayerItemCache()
+        library.clearVideoAssetCache()
         cachedWindow = []
     }
 }

@@ -80,18 +80,33 @@ extension View {
 // MARK: - Typography
 
 extension Font {
-    /// Brand display font ("Rafale", bundled in `Resources/Fonts/rafale/` and
-    /// registered at runtime in `SwipeCleanApp`) for the wordmark, section
-    /// headlines, card titles, and the numbers that carry the app's "moment"
-    /// — session counter, library stats, freed-space hero figure. One font
-    /// for every title-level element in the app instead of mixing the system
-    /// font with a one-off custom face just for the wordmark.
+    /// Brand display font for the wordmark, section headlines, card titles,
+    /// and the numbers that carry the app's "moment" — session counter,
+    /// library stats, freed-space hero figure. One font for every
+    /// title-level element in the app instead of mixing the system font
+    /// with a one-off custom face just for the wordmark.
     ///
-    /// `Font.custom` falls back silently to the system font if "Rafale-BG"
-    /// isn't registered yet — notably in Xcode previews, which don't run
-    /// `SwipeCleanApp.init()`.
+    /// Currently Montserrat (bundled in `Resources/Fonts/montserrat/`,
+    /// registered at runtime in `SwipeCleanApp` — being tried as an
+    /// alternative to the previous "Rafale" brand font). Montserrat ships
+    /// one static file per weight rather than a single face, so — unlike
+    /// Rafale — `weight` actually selects a different file instead of being
+    /// a no-op `.weight()` call.
+    ///
+    /// `Font.custom` falls back silently to the system font if the named
+    /// face isn't registered yet — notably in Xcode previews, which don't
+    /// run `SwipeCleanApp.init()`.
     static func display(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
-        .custom("Rafale-BG", size: size).weight(weight)
+        .custom(montserratName(for: weight), size: size)
+    }
+
+    private static func montserratName(for weight: Font.Weight) -> String {
+        switch weight {
+        case .bold, .heavy, .black: return "Montserrat-Bold"
+        case .semibold:             return "Montserrat-SemiBold"
+        case .medium:               return "Montserrat-Medium"
+        default:                    return "Montserrat-Regular"
+        }
     }
 }
 

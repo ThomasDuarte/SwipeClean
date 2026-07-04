@@ -22,8 +22,16 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		AA00000000000000000000E0 /* SwipeClean */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwipeClean; sourceTree = "<group>"; };
-		AA00000000000000000000E1 /* SwipeCleanTests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = SwipeCleanTests; sourceTree = "<group>"; };
+		AA00000000000000000000E0 /* SwipeClean */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SwipeClean;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000E1 /* SwipeCleanTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SwipeCleanTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -319,6 +327,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = RY56QNP8X5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "SwipeClean a besoin d'accéder à votre photothèque pour vous permettre de trier vos photos et vidéos par swipe.";
@@ -333,7 +342,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.swipeclean.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.swipecleaned.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -348,6 +357,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = RY56QNP8X5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "SwipeClean a besoin d'accéder à votre photothèque pour vous permettre de trier vos photos et vidéos par swipe.";
@@ -362,7 +372,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.swipeclean.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.swipecleaned.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;

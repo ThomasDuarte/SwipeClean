@@ -13,6 +13,7 @@ struct ModeSelectorView: View {
 
     @State private var viewModel = ModeSelectorViewModel()
     @State private var selectedMode: SortMode?
+    @Environment(\.scenePhase) private var scenePhase
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -30,24 +31,50 @@ struct ModeSelectorView: View {
             .navigationDestination(item: $selectedMode) { mode in
                 SwipeSessionView(viewModel: viewModel.makeSession(for: mode))
             }
-        }
-        .task {
-            // Only run the first-load flow once.
-            if viewModel.state == .idle {
-                await viewModel.onAppear()
+            // `.task`/`.onAppear` must live on this root content, not on the
+            // `NavigationStack` itself: the stack container never disappears
+            // when a session is pushed/popped, so a modifier attached to it
+            // (outside this closure) would only fire once, ever. This inner
+            // `VStack` does follow the push/pop lifecycle, so `.onAppear`
+            // correctly refires when popping back from a session.
+            .task {
+                // Only run the first-load flow once.
+                if viewModel.state == .idle {
+                    await viewModel.onAppear()
+                }
+            }
+            .onAppear {
+                // Runs on every appearance — including popping back from a
+                // session — so the freed space shows up without a relaunch.
+                refreshLibraryAndStorage()
+            }
+            // `.onAppear` only covers in-app navigation (pushing/popping a
+            // session). Switching to the Photos app — e.g. to restore items
+            // from "Récemment supprimés" — and back doesn't remount this view
+            // at all, so without this the screen could be stuck on `.empty`
+            // forever after a delete-everything session. `scenePhase` catches
+            // that resume-from-background case too.
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    refreshLibraryAndStorage()
+                }
             }
         }
-        .onAppear {
-            // Runs on every appearance — including popping back from a
-            // session — so the freed space shows up without a relaunch.
-            viewModel.refreshDeviceStorage()
-        }
+    }
+
+    private func refreshLibraryAndStorage() {
+        viewModel.refreshDeviceStorage()
+        // Re-sync the library too, so assets a session just deleted (or the
+        // user removed/restored directly in Photos) don't go stale here.
+        // No-op while not on `.ready`/`.empty` — the initial load is driven
+        // by the `.task` above.
+        Task { await viewModel.refreshLibraryIfLoaded() }
     }
 
     /// Brand header. Lives above the state switch (not in the nav bar) so it
     /// stays at full size on every state — loading, permission, ready — instead
     /// of being squeezed into the ~44pt inline title bar. Same `Font.display`
-    /// (Rafale) as every other title-level element in the app — see
+    /// (Montserrat) as every other title-level element in the app — see
     /// `DesignSystem.swift`.
     private var wordmark: some View {
         Text("swipeclean")
@@ -88,13 +115,79 @@ struct ModeSelectorView: View {
     private var readyView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.Spacing.xl) {
+                if !viewModel.resumableDeletions.isEmpty {
+                    resumeBanner
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 librarySummary
-                Text("Choisissez un mode de tri")
-                    .font(.display(17, weight: .semibold))
-                modeGrid
+                VStack(alignment: .leading, spacing: Layout.Spacing.sm) {
+                    Text("Choisissez un mode de tri")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    modeGrid
+                }
             }
             .padding()
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: viewModel.resumableDeletions.count)
         }
+    }
+
+    // MARK: - Interrupted-session recovery
+
+    /// Non-blocking recovery prompt for a session that was force-quit before its
+    /// deletions were committed — shown only while such items still exist. A
+    /// banner (not a modal alert) so it informs without hijacking the launch:
+    /// the user finishes the cleanup when they choose, or dismisses it with the
+    /// ✕. Tinted with `deleteAction` since the offered action is destructive.
+    private var resumeBanner: some View {
+        let count = viewModel.resumableDeletions.count
+        return HStack(spacing: Layout.Spacing.md) {
+            Image(systemName: "trash.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.deleteAction)
+                .frame(width: 38, height: 38)
+                .background(Color.deleteAction.opacity(0.15), in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Session interrompue")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(count) élément\(count > 1 ? "s" : "") en attente de suppression")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: Layout.Spacing.sm)
+
+            if viewModel.isCommittingResume {
+                ProgressView()
+            } else {
+                Button {
+                    Task { await viewModel.commitResumableDeletions() }
+                } label: {
+                    Text("Supprimer").font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.deleteAction)
+                .controlSize(.small)
+
+                Button {
+                    withAnimation { viewModel.discardResumableDeletions() }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.surface, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(Layout.Spacing.md)
+        .background(Color.surfaceElevated, in: RoundedRectangle(cornerRadius: Layout.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Layout.Radius.lg, style: .continuous)
+                .strokeBorder(Color.deleteAction.opacity(0.3), lineWidth: 1)
+        )
     }
 
     // MARK: - Library summary
@@ -104,7 +197,7 @@ struct ModeSelectorView: View {
             HStack(spacing: 0) {
                 summaryStat(count: viewModel.photoCount, label: "Photos", systemImage: "photo", tint: .accentColor)
                 Divider().frame(height: 30)
-                summaryStat(count: viewModel.videoCount, label: "Vidéos", systemImage: "video", tint: Color("ModeVideos"))
+                summaryStat(count: viewModel.videoCount, label: "Vidéos", systemImage: "video", tint: Color("StatVideos"))
             }
             if let storage = viewModel.deviceStorage {
                 Divider()
@@ -223,17 +316,10 @@ private struct ModeCard: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.tertiary)
         }
         .padding(Layout.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(mode.tintColor.opacity(0.10), in: RoundedRectangle(cornerRadius: Layout.Radius.xl, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Layout.Radius.xl, style: .continuous)
-                .strokeBorder(mode.tintColor.opacity(0.22), lineWidth: 1)
-        )
+        .background(Color.surfaceElevated, in: RoundedRectangle(cornerRadius: Layout.Radius.xl, style: .continuous))
     }
 
     private var standardLayout: some View {
@@ -252,10 +338,6 @@ private struct ModeCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Layout.Spacing.lg)
         .background(Color.surfaceElevated, in: RoundedRectangle(cornerRadius: Layout.Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Layout.Radius.lg, style: .continuous)
-                .strokeBorder(mode.tintColor.opacity(0.18), lineWidth: 1)
-        )
     }
 
     private func icon(size: CGFloat, iconFont: Font) -> some View {

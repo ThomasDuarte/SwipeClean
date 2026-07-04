@@ -43,8 +43,9 @@ struct AssetVideoPlayerView: View {
     /// means we pause/resume only on the deadzone transition (not on every drag
     /// tick), and only resume what the drag itself paused.
     @State private var pausedByDrag = false
-    /// Guards `setUpPlayer()` so a second `AVPlayer` is never built while one is
-    /// being created — two players sharing the same cached item would crash.
+    /// Guards `setUpPlayer()` so a second `AVPlayer` is never built for this card
+    /// while one is mid-setup — that would orphan the first player and its
+    /// observers (a leak), even though items themselves are now per-player.
     @State private var isSettingUp = false
 
     /// Drag distance past which the swipe gesture counts as "started".
@@ -70,9 +71,7 @@ struct AssetVideoPlayerView: View {
             // Always tear down the previous asset's player first: this view's
             // tree position is reused across swipes (the peeking "next" slot
             // never disappears), so `.onDisappear` alone would leave a stale
-            // player/observer pair alive when `asset` changes underneath it —
-            // which previously let the same cached `AVPlayerItem` end up
-            // attached to two `AVPlayer`s at once and crash.
+            // player/observer pair alive when `asset` changes underneath it.
             tearDown()
             loadFailed = false
             guard isActive else { return }
@@ -181,8 +180,9 @@ struct AssetVideoPlayerView: View {
     // MARK: - Lifecycle
 
     private func setUpPlayer() async {
-        // Never build a second player on top of an existing one (or while one is
-        // mid-setup): the cached `AVPlayerItem` can belong to only one player.
+        // Never build a second player for this card on top of an existing one (or
+        // while one is mid-setup): it would orphan the first player and its
+        // observers.
         guard !isSettingUp, player == nil else { return }
         isSettingUp = true
         defer { isSettingUp = false }
@@ -203,7 +203,10 @@ struct AssetVideoPlayerView: View {
         duration = asset.duration.isFinite ? asset.duration : 0
         player = newPlayer
 
-        statusObserver = item.observe(\.status, options: [.new]) { item, _ in
+        // `.initial` as well as `.new` so the status is evaluated immediately on
+        // attach, not only on a later change — a quickly-failing item still falls
+        // back to the poster instead of showing a permanently black card.
+        statusObserver = item.observe(\.status, options: [.initial, .new]) { item, _ in
             guard item.status == .failed else { return }
             Task { @MainActor in
                 loadFailed = true
@@ -244,6 +247,9 @@ struct AssetVideoPlayerView: View {
             NotificationCenter.default.removeObserver(endObserver)
         }
         player?.pause()
+        // Detach the item from the player explicitly so its decode resources are
+        // released promptly, rather than waiting for the player to deallocate.
+        player?.replaceCurrentItem(with: nil)
         player = nil
         statusObserver = nil
         timeObserverToken = nil

@@ -51,7 +51,7 @@ struct SwipeCardView: View {
         if asset.isVideo {
             AssetVideoPlayerView(asset: asset, isActive: isActive, dragTranslation: dragTranslation)
         } else {
-            AssetImageView(asset: asset)
+            AssetImageView(asset: asset, isActive: isActive)
         }
     }
 

@@ -23,29 +23,56 @@ final class PhotoLibraryService {
 
     private let imageManager = PHCachingImageManager()
 
-    /// Caches `AVPlayerItem`s by asset id so a card that was prefetched while
-    /// "next" reuses the same buffered item once it becomes "current", instead
-    /// of restarting the request and showing a buffering delay.
-    private let playerItemCache = NSCache<NSString, AVPlayerItem>()
+    /// Caches the resolved `AVAsset` per asset id so a card prefetched while
+    /// "next" is ready to play the instant it becomes "current".
+    ///
+    /// Deliberately caches the *asset*, not an `AVPlayerItem`: an `AVPlayerItem`
+    /// can be associated with only one `AVPlayer` in its whole lifetime, so
+    /// reusing a cached item crashes ("An AVPlayerItem cannot be associated with
+    /// more than one instance of AVPlayer") when a card is revisited — e.g. via
+    /// undo — while the previous player is still being torn down. An `AVAsset` is
+    /// freely shareable across many items, so we cache that and mint a fresh
+    /// `AVPlayerItem` per player.
+    private let videoAssetCache = NSCache<NSString, AVAsset>()
 
     private init() {
-        // `AVPlayerItem`s are far heavier than thumbnails (they hold decode
-        // buffers). Only the current and next video are ever prefetched, so a
-        // small bound is plenty; NSCache also evicts under memory pressure, but
-        // an explicit cap keeps a long session of many videos deterministic.
-        playerItemCache.countLimit = 3
+        // Only the current and next video are ever prefetched, so a small bound
+        // is plenty; NSCache also evicts under memory pressure, but an explicit
+        // cap keeps a long session of many videos deterministic.
+        videoAssetCache.countLimit = 3
     }
 
     // MARK: - Authorization
 
-    /// Current read/write authorization status, without prompting.
-    var authorizationStatus: PHAuthorizationStatus {
-        PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    /// App-level photo access status, decoupled from Photos.framework so view
+    /// models can branch on authorization without importing `Photos` (keeps the
+    /// Photos dependency confined to this service, per the MVVM rules).
+    enum PhotoAccess {
+        /// Full *or* limited access — both let us read and delete, which is all
+        /// the launch flow cares about.
+        case granted
+        case notDetermined
+        /// `denied` or `restricted` — the user can't grant it from inside the app.
+        case denied
+    }
+
+    /// Current read/write access, without prompting.
+    var photoAccess: PhotoAccess {
+        Self.access(from: PHPhotoLibrary.authorizationStatus(for: .readWrite))
     }
 
     /// Requests read/write access, prompting the user if undetermined.
-    func requestAuthorization() async -> PHAuthorizationStatus {
-        await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+    func requestPhotoAccess() async -> PhotoAccess {
+        Self.access(from: await PHPhotoLibrary.requestAuthorization(for: .readWrite))
+    }
+
+    private static func access(from status: PHAuthorizationStatus) -> PhotoAccess {
+        switch status {
+        case .authorized, .limited: return .granted
+        case .notDetermined:        return .notDetermined
+        case .denied, .restricted:  return .denied
+        @unknown default:           return .denied
+        }
     }
 
     // MARK: - Fetching
@@ -167,23 +194,35 @@ final class PhotoLibraryService {
         imageManager.stopCachingImagesForAllAssets()
     }
 
-    /// Releases all cached `AVPlayerItem`s. Called when a session ends so the
-    /// decode buffers don't outlive the screen that needed them.
-    func clearPlayerItemCache() {
-        playerItemCache.removeAllObjects()
+    /// Releases all cached video assets. Called when a session ends so the
+    /// decode resources don't outlive the screen that needed them.
+    func clearVideoAssetCache() {
+        videoAssetCache.removeAllObjects()
     }
 
     // MARK: - Video playback
 
-    /// Resolves a playable `AVPlayerItem` for a video asset, reusing a cached
-    /// item if this asset was already prefetched.
+    /// Builds a **fresh** `AVPlayerItem` for a video asset, ready to feed an
+    /// `AVPlayer`.
+    ///
+    /// A new item on every call is intentional: an `AVPlayerItem` may be
+    /// associated with only one `AVPlayer` ever, so handing the same item to a
+    /// second player (a card revisited via undo, a fast swipe…) crashes. The
+    /// expensive part — resolving the `AVAsset` from Photos — is what gets
+    /// cached, so a revisit stays cheap while remaining crash-safe.
+    func playerItem(for asset: MediaAsset) async -> AVPlayerItem? {
+        guard let avAsset = await videoAsset(for: asset) else { return nil }
+        return AVPlayerItem(asset: avAsset)
+    }
+
+    /// Resolves (and caches) the `AVAsset` backing a video.
     ///
     /// `isNetworkAccessAllowed` covers iCloud-only originals; `.automatic`
-    /// delivery favours a fast item over the highest-quality one, since this
+    /// delivery favours a fast asset over the highest-quality one, since this
     /// feeds an immediate-autoplay preview rather than a final export.
-    func playerItem(for asset: MediaAsset) async -> AVPlayerItem? {
+    private func videoAsset(for asset: MediaAsset) async -> AVAsset? {
         let key = asset.id as NSString
-        if let cached = playerItemCache.object(forKey: key) {
+        if let cached = videoAssetCache.object(forKey: key) {
             return cached
         }
 
@@ -191,24 +230,25 @@ final class PhotoLibraryService {
         options.deliveryMode = .automatic
         options.isNetworkAccessAllowed = true
 
-        let item = await withCheckedContinuation { (continuation: CheckedContinuation<AVPlayerItem?, Never>) in
-            imageManager.requestPlayerItem(forVideo: asset.phAsset, options: options) { item, _ in
-                continuation.resume(returning: item)
+        let avAsset = await withCheckedContinuation { (continuation: CheckedContinuation<AVAsset?, Never>) in
+            imageManager.requestAVAsset(forVideo: asset.phAsset, options: options) { avAsset, _, _ in
+                continuation.resume(returning: avAsset)
             }
         }
 
-        if let item {
-            playerItemCache.setObject(item, forKey: key)
+        if let avAsset {
+            videoAssetCache.setObject(avAsset, forKey: key)
         }
-        return item
+        return avAsset
     }
 
-    /// Prefetches the player item for an upcoming video card so it is ready to
-    /// autoplay instantly once it becomes the top card. Fire-and-forget.
-    func prefetchPlayerItem(for asset: MediaAsset) {
-        guard asset.isVideo, playerItemCache.object(forKey: asset.id as NSString) == nil else { return }
+    /// Prefetches the `AVAsset` for an upcoming video card so its player item can
+    /// be minted and autoplay instantly once it becomes the top card.
+    /// Fire-and-forget.
+    func prefetchVideoAsset(for asset: MediaAsset) {
+        guard asset.isVideo, videoAssetCache.object(forKey: asset.id as NSString) == nil else { return }
         Task.detached(priority: .utility) { [weak self] in
-            _ = await self?.playerItem(for: asset)
+            _ = await self?.videoAsset(for: asset)
         }
     }
 
